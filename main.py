@@ -5,6 +5,11 @@ import numpy as np
 import faiss
 from bs4 import BeautifulSoup
 import ollama
+from dotenv import load_dotenv
+import os
+import pickle
+load_dotenv(".env")
+
 SPEAKER_RE = re.compile(r'^([A-Z][A-Z\s\.]{1,40}):$')
 
 model = SentenceTransformer("all-MiniLM-L6-v2")
@@ -94,6 +99,23 @@ def parse_html(filepath):
 
     return paragraphs, filepath
 
+def filter_chunks(chunks, company=None, speaker=None):
+
+    filtered = chunks
+
+    if company:
+        filtered = [
+            c for c in filtered
+            if c["company"].lower() == company.lower()
+        ]
+
+    if speaker:
+        filtered = [
+            c for c in filtered
+            if speaker.lower() in c["speaker"].lower()
+        ]
+
+    return filtered
 
 def chunk_texts(paragraphs, filepath, chunk_size=5, overlap=1):
 
@@ -130,6 +152,21 @@ def build_faiss_index(embeddings):
 
     return index
 
+def save_index(index, chunks):
+
+    faiss.write_index(index, "faiss.index")
+
+    with open("chunks.pkl", "wb") as f:
+        pickle.dump(chunks, f)
+
+def load_index():
+
+    index = faiss.read_index("faiss.index")
+
+    with open("chunks.pkl", "rb") as f:
+        chunks = pickle.load(f)
+
+    return index, chunks
 
 def search(query, chunks, index, k=2):
 
@@ -144,24 +181,44 @@ def search(query, chunks, index, k=2):
 
 
 if __name__ == "__main__":
+    files = [
+        "data/appleQ1.html",
+        "data/microsoftQ1.html"
+    ]
+    
+    all_chunks = []
 
-    filepath = "data/microsoftQ1.html"
+    for filepath in files:
+        paragraphs, source_file = parse_html(filepath)
 
-    paragraphs, source_file = parse_html(filepath)
+        chunks = chunk_texts(paragraphs, filepath)
 
-    chunks = chunk_texts(paragraphs, filepath)
+        all_chunks.extend(chunks)
+    
+    if os.path.exists("faiss.index"):
 
-    texts = [c["text"] for c in chunks]
+        print("Loading existing FAISS index...")
 
-    embeddings = embed_texts(texts)
+        index, all_chunks = load_index()
 
-    index = build_faiss_index(embeddings)
+    else:
 
-    query = "What products contributed the to revenue growth?"
+        print("Building new FAISS index...")
+
+        texts = [c["text"] for c in all_chunks]
+
+        embeddings = embed_texts(texts)
+
+        index = build_faiss_index(embeddings)
+
+        save_index(index, all_chunks)
+    # all_chunks = filter_chunks(all_chunks, company="Microsoft")
+
+    query = "Compare cloud strategy between Apple and Microsoft?"
 
     results = search(
         query,
-        chunks,
+        all_chunks,
         index
     )
 
@@ -178,3 +235,5 @@ if __name__ == "__main__":
     print("\n--- Final Answer ---\n")
 
     print(answer)
+    
+    
