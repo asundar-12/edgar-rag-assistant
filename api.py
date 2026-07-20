@@ -1,13 +1,24 @@
+from pathlib import Path
+
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from pydantic import BaseModel
 
-from retrieval import load_index, filter_chunks, embed_texts, build_faiss_index, hybrid_retrieve
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
+from retrieval import filter_chunks, get_bm25, hybrid_retrieve
 from generation import try_get_answer
+from knowledge_base import KnowledgeBase
+from agent import run_agent
 
 app = FastAPI()
 
-# Load persisted corpus and index built by CLI indexing flow.
-index, all_chunks = load_index()
+# Single shared corpus for both endpoints. The agent mutates this in place when
+# it ingests a filing, so /query sees new filings immediately -- reading frozen
+# module globals here would let the two endpoints drift apart after an ingest.
+kb = KnowledgeBase.load()
+if kb.index is not None:
+    get_bm25(kb.chunks)
 
 
 class QueryRequest(BaseModel):
@@ -19,7 +30,6 @@ class QueryRequest(BaseModel):
     year: str | None = None
     filing_type: str | None = None
     source_contains: str | None = None
-    output_file: str | None = None
 
 
 @app.get("/")
@@ -30,7 +40,7 @@ def home():
 @app.post("/query")
 def query_rag(request: QueryRequest):
     filtered_chunks = filter_chunks(
-        all_chunks,
+        kb.chunks,
         company=request.company,
         speaker=request.speaker,
         year=request.year,
@@ -52,24 +62,23 @@ def query_rag(request: QueryRequest):
             "sources": [],
         }
 
-    filtered_embeddings = embed_texts([c["text"] for c in filtered_chunks])
-    filtered_index = build_faiss_index(filtered_embeddings)
+    # Restrict the prebuilt index to the filtered subset instead of re-embedding it.
+    allowed_ids = {c["chunk_id"] for c in filtered_chunks}
+    if len(allowed_ids) == len(kb.chunks):
+        allowed_ids = None
 
     results = hybrid_retrieve(
         query=request.question,
-        chunks=filtered_chunks,
-        index=filtered_index,
+        chunks=kb.chunks,
+        index=kb.index,
         k=request.k,
+        allowed_ids=allowed_ids,
     )
 
     if request.no_llm:
-        answer = "Skipped LLM generation (--no-llm)."
+        answer = "Skipped LLM generation (no_llm=true)."
     else:
         answer = try_get_answer(request.question, results)
-
-    if request.output_file:
-        with open(request.output_file, "w") as f:
-            f.write(answer)
 
     return {
         "question": request.question,
@@ -83,5 +92,31 @@ def query_rag(request: QueryRequest):
         },
         "retrieved_count": len(results),
         "sources": results,
-        "output_file": request.output_file,
+    }
+
+
+class AgentRequest(BaseModel):
+    question: str
+
+
+@app.get("/filings")
+def list_filings():
+    """What the agent has ingested so far, for visibility into the corpus."""
+    return {"corpus_size": len(kb.chunks), "filings": kb.companies()}
+
+
+@app.post("/agent/query")
+def agent_query(request: AgentRequest):
+    """Answer a question, letting the agent acquire the filing on demand.
+
+    Unlike /query, this can grow the corpus: a question about an unindexed
+    company triggers an EDGAR search and ingest before retrieval. kb is shared,
+    so anything ingested here is immediately visible to /query too.
+    """
+    result = run_agent(request.question, kb)
+    return {
+        "question": request.question,
+        "answer": result["answer"],
+        "citations_valid": result.get("citations_valid"),
+        "trace": result.get("trace", []),
     }

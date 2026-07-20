@@ -97,6 +97,11 @@ def chunk_texts(paragraphs, filepath, chunk_size=5, overlap=1, year_fallback=Non
     return chunks
 
 
-def assign_global_chunk_ids(chunks):
-    for i, chunk in enumerate(chunks):
+def assign_global_chunk_ids(chunks, start=0):
+    """Number chunks from `start`.
+
+    chunk_id doubles as the FAISS row id, so ingesting into a live corpus must
+    pass start=len(corpus) to append rather than renumber existing chunks.
+    """
+    for i, chunk in enumerate(chunks, start=start):
         chunk["chunk_id"] = i
