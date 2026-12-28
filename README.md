@@ -62,6 +62,8 @@ python main.py --files data/example.html --query "What were the main risks?" --r
 
 The assistant answers querires pertaining to public companies from the actual source documents instead of the LLM's actual memory. The user asks a question and the system will either 1. search the existing knolwedge base of SEC filings for the most relevant content or 2. if the filing is missing from the KB index, it will search for the company 10k metadata on the actual website and download the HTML from it, and then pass it on to the chunking and embedding services. It uses the SEC Edgar's Public API endpoints(ticker map, filing history, and the filing history).
 
+![SEC Analyst home screen with the indexed filings sidebar](docs/ui-home.png)
+
 ### Architecture
 
 The system is a three-tier local app: a Next.js chat UI, a FastAPI backend, and a Python RAG stack that owns ingestion, retrieval, generation, and optional EDGAR acquisition. The frontend never talks to EDGAR or the index directly. It calls the backend, which holds one shared knowledge base for the life of the process.
@@ -133,6 +135,8 @@ There are two generation paths. `main.py` and `POST /query` retrieve first, then
 [chunk:42] [source:data/aapl_2025_10K.html] [speaker:Unknown] Apple faces risks related to...
 ```
 
+![Cited Microsoft 10-K answer with verified chunk citations](docs/cited-answer.png)
+
 ### Agent loop and tools
 The agent path is used by the web UI, `POST /agent/query`, and `python agent.py "..."`. Classic `/query` skips this loop and only searches the existing index.
 Agent grows the index if the requested 10k doesnt exist in the KB, it looks up the filing on EDGAR, ingests it, and then retrieves and answers.
@@ -159,6 +163,8 @@ A typical already-indexed question is `kb_check` → `rag_retrieve` → answer. 
 | `sec_search` | Resolves a ticker or company name through EDGAR’s public APIs and returns latest 10-K metadata: CIK, accession number, year, and document URL. |
 | `ingest_filing` | Downloads that HTML, parses and chunks it, embeds it, and appends it to the knowledge base. Skips the download if the accession number is already present. |
 | `rag_retrieve` | Hybrid search over the local index, optionally filtered by company, year, or filing type. Returns passages with the `chunk_id`s the answer must cite. |
+
+![Agent reasoning trace showing knowledge-base check and retrieval steps](docs/agent-trace.png)
 
 ### Data model and storage
 - Each chunk is a record with `text`, `chunk_id`, `source`, `company`, `year`, `filing_type`, `speaker`, and `quarter`; agent-ingested filings also store `accession_number`, `ticker`, and `url`.
